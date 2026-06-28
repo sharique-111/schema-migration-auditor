@@ -1,0 +1,32 @@
+spring:
+  # WHY A SEPARATE TEST PROFILE:
+  # Integration tests use Testcontainers (a fresh Postgres Docker container).
+  # We override the datasource URL here — @DynamicPropertySource in the test class
+  # will further override url/username/password with the Testcontainer's actual port.
+  # This file just ensures Flyway and JPA behave correctly in the test context.
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+  jpa:
+    hibernate:
+      # WHY CREATE-DROP IN TESTS:
+      # Testcontainers gives us a brand-new empty Postgres for each test run.
+      # Flyway handles our own table creation. We just need Hibernate to validate.
+      ddl-auto: validate
+    show-sql: true  # Helpful to see the exact SQL in test output
+
+# AI is disabled in tests — never call the real Claude API in unit/integration tests.
+# WHY: Tests run in CI/CD pipelines that don't have (or shouldn't use) real API keys.
+# Tests for AI behavior use mocks.
+claude:
+  api:
+    key: disabled
+
+logging:
+  level:
+    com.auditor: DEBUG
+    org.testcontainers: INFO
+    org.springframework.jdbc: DEBUG

@@ -1,0 +1,773 @@
+openapi: 3.0.3
+
+info:
+  title: Schema Migration Auditor API
+  description: |
+    A Postgres schema introspection tool that captures schema snapshots via `pg_catalog`,
+    diffs two snapshots using set-theory algorithms, classifies every change as
+    **SAFE / WARNING / DANGEROUS**, generates rollback SQL, and optionally explains
+    risk in plain English via Claude AI.
+
+    ## Quick Start
+    1. `POST /api/schemas/snapshot` → take a snapshot (label it "before")
+    2. Apply your DDL migrations (ALTER TABLE, CREATE INDEX, etc.)
+    3. `POST /api/schemas/snapshot` → take another snapshot (label it "after")
+    4. `GET /api/schemas/diff/{before}/{after}` → see exactly what changed and what the risk is
+
+    ## Risk Levels
+    | Level | Meaning | Action |
+    |---|---|---|
+    | `SAFE` | Additive change, no data affected | Apply freely |
+    | `WARNING` | Requires planning (locks, validation) | Test first, schedule window |
+    | `DANGEROUS` | Will fail or cause data loss without mitigation | Do NOT apply without a rollback plan |
+
+    ## DDL Event Trigger
+    The app installs a Postgres DDL event trigger that **automatically captures every
+    CREATE/ALTER/DROP** statement from any tool (DBeaver, psql, pgAdmin) into
+    `migration_events` — even when the app is not running.
+    See `/api/migrations/events` to inspect this audit log.
+
+  version: 1.0.0
+  contact:
+    name: Sharique
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8069
+    description: Local development server
+
+tags:
+  - name: Snapshots
+    description: Capture and retrieve schema snapshots
+  - name: Diffs
+    description: Compare two snapshots and assess migration risk
+  - name: Migration Events
+    description: DDL events captured automatically by the Postgres event trigger
+
+# ─────────────────────────────────────────────────────────────────────────────
+paths:
+
+  # ── SNAPSHOT ENDPOINTS ──────────────────────────────────────────────────────
+
+  /api/schemas/snapshot:
+    post:
+      tags: [Snapshots]
+      summary: Capture a schema snapshot
+      description: |
+        Queries `pg_catalog` and `information_schema` to capture the full structure
+        of the target Postgres schema (tables, columns, indexes, constraints) and
+        persists it as JSONB in `schema_snapshots`.
+
+        Returns a `snapshotVersion` UUID — save this to use in diff requests.
+
+        **Typical workflow:**
+        ```
+        POST /api/schemas/snapshot → { "label": "before-release-v2.3" }
+        # Apply your DDL migration
+        POST /api/schemas/snapshot → { "label": "after-release-v2.3" }
+        GET  /api/schemas/diff/{before-uuid}/{after-uuid}
+        ```
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                schema:
+                  type: string
+                  default: public
+                  description: Postgres schema name to snapshot
+                  example: public
+                label:
+                  type: string
+                  description: Human-readable label for this snapshot
+                  example: before-release-v2.3
+            examples:
+              minimal:
+                summary: Minimal request (uses defaults)
+                value: {}
+              with_label:
+                summary: Labeled snapshot
+                value:
+                  schema: public
+                  label: before-release-v2.3
+              custom_schema:
+                summary: Non-public schema
+                value:
+                  schema: analytics
+                  label: pre-migration
+      responses:
+        '201':
+          description: Snapshot captured and persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchemaSnapshot'
+              example:
+                id: 1
+                snapshotVersion: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+                capturedAt: "2024-01-15T10:30:00Z"
+                label: "before-release-v2.3"
+                targetSchema: "public"
+                tableCount: 12
+                columnCount: 87
+                indexCount: 24
+                snapshotData:
+                  schemaName: "public"
+                  tables:
+                    - name: "users"
+                      columns:
+                        - name: "id"
+                          dataType: "bigint"
+                          isNullable: "NO"
+                          ordinalPosition: 1
+                      indexes:
+                        - name: "users_pkey"
+                          isUnique: true
+                          isPrimary: true
+                          indexMethod: "btree"
+                      constraints:
+                        - name: "users_pkey"
+                          constraintType: "PRIMARY KEY"
+                          definition: "PRIMARY KEY (id)"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/schemas/snapshots:
+    get:
+      tags: [Snapshots]
+      summary: List recent snapshots
+      description: Returns recent snapshots for a schema, newest first.
+      parameters:
+        - name: schema
+          in: query
+          schema:
+            type: string
+            default: public
+          description: Postgres schema name
+          example: public
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+            minimum: 1
+            maximum: 100
+          description: Maximum number of snapshots to return
+          example: 10
+      responses:
+        '200':
+          description: List of snapshots (newest first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SchemaSnapshotSummary'
+              example:
+                - id: 2
+                  snapshotVersion: "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+                  capturedAt: "2024-01-15T11:00:00Z"
+                  label: "after-release-v2.3"
+                  targetSchema: "public"
+                  tableCount: 13
+                  columnCount: 90
+                  indexCount: 25
+                - id: 1
+                  snapshotVersion: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+                  capturedAt: "2024-01-15T10:30:00Z"
+                  label: "before-release-v2.3"
+                  targetSchema: "public"
+                  tableCount: 12
+                  columnCount: 87
+                  indexCount: 24
+
+  /api/schemas/snapshots/{version}:
+    get:
+      tags: [Snapshots]
+      summary: Get a snapshot by version UUID
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The snapshotVersion UUID returned from POST /api/schemas/snapshot
+          example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+      responses:
+        '200':
+          description: Snapshot found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchemaSnapshot'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ── DIFF ENDPOINTS ──────────────────────────────────────────────────────────
+
+  /api/schemas/diff/{versionBefore}/{versionAfter}:
+    get:
+      tags: [Diffs]
+      summary: Diff two snapshots — with risk assessment and rollback SQL
+      description: |
+        Compares two schema snapshots using set-theory algorithms:
+        - **Set difference** (before − after) = dropped objects
+        - **Set difference** (after − before) = added objects
+        - **Intersection** = objects that exist in both (compared attribute by attribute)
+
+        Every detected change is classified as `SAFE`, `WARNING`, or `DANGEROUS`
+        with a human-readable reason. Rollback SQL (the inverse DDL) is generated
+        for each change.
+
+        **Performance:** Both snapshots are already stored as JSONB — no `pg_catalog`
+        queries here. Diff is in-memory set operations. Typically < 200ms.
+      parameters:
+        - name: versionBefore
+          in: path
+          required: true
+          schema:
+            type: string
+          description: UUID of the "before" snapshot (older one)
+          example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+        - name: versionAfter
+          in: path
+          required: true
+          schema:
+            type: string
+          description: UUID of the "after" snapshot (newer one)
+          example: b2c3d4e5-f6a7-8901-bcde-f12345678901
+      responses:
+        '200':
+          description: Diff result with risk assessment and rollback SQL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiffResult'
+              examples:
+                safe_migration:
+                  summary: Safe migration — only table added
+                  value:
+                    versionBefore: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+                    versionAfter: "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+                    computedAt: "2024-01-15T11:05:00Z"
+                    overallRisk: "SAFE"
+                    safeCount: 1
+                    warningCount: 0
+                    dangerousCount: 0
+                    aiSummary: null
+                    changes:
+                      - changeType: "TABLE_ADDED"
+                        tableName: "payments"
+                        columnName: null
+                        objectName: null
+                        oldValue: null
+                        newValue: null
+                        riskLevel: "SAFE"
+                        riskReason: "New table created. No existing data affected. Additive change."
+                        rollbackSql: "DROP TABLE IF EXISTS payments;"
+                        aiExplanation: null
+                dangerous_migration:
+                  summary: Dangerous migration — column dropped + NOT NULL added
+                  value:
+                    versionBefore: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+                    versionAfter: "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+                    computedAt: "2024-01-15T11:05:00Z"
+                    overallRisk: "DANGEROUS"
+                    safeCount: 0
+                    warningCount: 0
+                    dangerousCount: 2
+                    aiSummary: null
+                    changes:
+                      - changeType: "COLUMN_DROPPED"
+                        tableName: "users"
+                        columnName: "legacy_token"
+                        riskLevel: "DANGEROUS"
+                        riskReason: "Column dropped. All data in this column is permanently lost..."
+                        rollbackSql: "ALTER TABLE users ADD COLUMN IF NOT EXISTS legacy_token TEXT;"
+                      - changeType: "COLUMN_ADDED_NOT_NULL_NO_DEFAULT"
+                        tableName: "orders"
+                        columnName: "required_code"
+                        riskLevel: "DANGEROUS"
+                        riskReason: "NOT NULL column with NO DEFAULT added. This DDL WILL FAIL..."
+                        rollbackSql: "ALTER TABLE orders DROP COLUMN IF EXISTS required_code;"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/schemas/diff/{versionBefore}/{versionAfter}/ai:
+    get:
+      tags: [Diffs]
+      summary: Diff with AI explanation (calls Claude API)
+      description: |
+        Same as `GET /api/schemas/diff/{v1}/{v2}` but also calls the Anthropic Claude API
+        to generate a plain-English `aiSummary` targeted at Java developers.
+
+        **Requires `CLAUDE_API_KEY` environment variable to be set.**
+        If not set, returns the same response as the non-AI endpoint (graceful degradation).
+
+        **Additional latency:** 1–3 seconds for the Claude API call.
+      parameters:
+        - name: versionBefore
+          in: path
+          required: true
+          schema:
+            type: string
+          example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+        - name: versionAfter
+          in: path
+          required: true
+          schema:
+            type: string
+          example: b2c3d4e5-f6a7-8901-bcde-f12345678901
+      responses:
+        '200':
+          description: Diff result with AI-generated summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiffResult'
+              example:
+                versionBefore: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+                versionAfter: "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+                overallRisk: "DANGEROUS"
+                safeCount: 1
+                warningCount: 1
+                dangerousCount: 1
+                aiSummary: "The most critical risk in this migration is the NOT NULL column being added without a default value — this will fail on any non-empty table. Before deploying, run the three-step safe migration pattern: add the column as nullable, backfill all existing rows with a sensible default, then add the NOT NULL constraint. The index addition should also use CREATE INDEX CONCURRENTLY to avoid locking the table during build."
+                changes: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ── MIGRATION EVENT ENDPOINTS ───────────────────────────────────────────────
+
+  /api/migrations/events:
+    get:
+      tags: [Migration Events]
+      summary: List all captured DDL events
+      description: |
+        Returns DDL events captured by the Postgres DDL event trigger, newest first.
+
+        **The trigger fires for DDL executed from ANY tool** — DBeaver, psql, pgAdmin,
+        Flyway/Liquibase in another service. Not just this app.
+
+        The trigger runs synchronously inside the DDL transaction — if the DDL rolls back,
+        the event record rolls back too. Zero blind spots.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+          example: 20
+      responses:
+        '200':
+          description: List of DDL events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MigrationEvent'
+              example:
+                - id: 3
+                  eventId: "c3d4e5f6-a7b8-9012-cdef-123456789012"
+                  occurredAt: "2024-01-15T10:45:00Z"
+                  ddlCommand: "ALTER TABLE users ADD COLUMN nickname TEXT"
+                  commandTag: "ALTER TABLE"
+                  objectType: "table"
+                  objectIdentity: "public.users"
+                  triggeredBy: "sdwan"
+                  processed: false
+                  snapshotBefore: null
+                  snapshotAfter: null
+
+  /api/migrations/events/unprocessed:
+    get:
+      tags: [Migration Events]
+      summary: List unprocessed DDL events
+      description: |
+        Returns DDL events that have not yet been analyzed (risk-assessed).
+
+        Uses the partial index `WHERE NOT processed` — stays fast even with millions
+        of historical events.
+
+        Use this to find events captured while the app was not running, or to build
+        a pipeline that processes new events on a schedule.
+      responses:
+        '200':
+          description: Unprocessed events, oldest first (chronological order for processing)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MigrationEvent'
+
+  /api/migrations/events/{eventId}:
+    get:
+      tags: [Migration Events]
+      summary: Get a single DDL event by UUID
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The event UUID generated by gen_random_uuid() in the trigger
+          example: c3d4e5f6-a7b8-9012-cdef-123456789012
+      responses:
+        '200':
+          description: Event found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationEvent'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/migrations/events/{eventId}/process:
+    post:
+      tags: [Migration Events]
+      summary: Mark an event as processed
+      description: |
+        Marks a DDL event as processed (analyzed by the risk pipeline).
+        Idempotent — calling this on an already-processed event returns success.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: c3d4e5f6-a7b8-9012-cdef-123456789012
+      responses:
+        '200':
+          description: Event marked as processed
+          content:
+            application/json:
+              example:
+                eventId: "c3d4e5f6-a7b8-9012-cdef-123456789012"
+                processed: true
+                message: "Event marked as processed"
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/migrations/events/table/{tableName}:
+    get:
+      tags: [Migration Events]
+      summary: Get DDL events for a specific table
+      description: |
+        Returns events where `object_identity` contains the table name (case-insensitive).
+        Shows the complete DDL history for a table across all migrations and tools.
+      parameters:
+        - name: tableName
+          in: path
+          required: true
+          schema:
+            type: string
+          example: users
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+          example: 20
+      responses:
+        '200':
+          description: Events touching the specified table
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MigrationEvent'
+
+  /api/migrations/stats:
+    get:
+      tags: [Migration Events]
+      summary: Migration event statistics
+      description: Summary counts of total, processed, and unprocessed DDL events.
+      responses:
+        '200':
+          description: Statistics
+          content:
+            application/json:
+              example:
+                totalEvents: 47
+                unprocessedEvents: 3
+                processedEvents: 44
+
+# ─────────────────────────────────────────────────────────────────────────────
+components:
+
+  schemas:
+
+    SchemaSnapshot:
+      type: object
+      description: A point-in-time capture of a Postgres schema structure
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Internal database ID (not for API use — use snapshotVersion)
+        snapshotVersion:
+          type: string
+          description: UUID uniquely identifying this snapshot — use this in diff requests
+          example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+        capturedAt:
+          type: string
+          format: date-time
+          description: When this snapshot was taken (UTC)
+        label:
+          type: string
+          nullable: true
+          description: Optional human-readable label
+          example: before-release-v2.3
+        targetSchema:
+          type: string
+          description: Postgres schema that was snapshotted
+          example: public
+        tableCount:
+          type: integer
+          description: Number of tables in this snapshot
+        columnCount:
+          type: integer
+          description: Total column count across all tables
+        indexCount:
+          type: integer
+          description: Total index count across all tables
+        snapshotData:
+          type: object
+          description: Full schema tree (JSONB) — tables, columns, indexes, constraints
+
+    SchemaSnapshotSummary:
+      type: object
+      description: Snapshot without the full snapshotData tree — for list responses
+      properties:
+        id:
+          type: integer
+          format: int64
+        snapshotVersion:
+          type: string
+        capturedAt:
+          type: string
+          format: date-time
+        label:
+          type: string
+          nullable: true
+        targetSchema:
+          type: string
+        tableCount:
+          type: integer
+        columnCount:
+          type: integer
+        indexCount:
+          type: integer
+
+    DiffResult:
+      type: object
+      description: Result of comparing two schema snapshots
+      properties:
+        versionBefore:
+          type: string
+          description: UUID of the "before" snapshot
+        versionAfter:
+          type: string
+          description: UUID of the "after" snapshot
+        computedAt:
+          type: string
+          format: date-time
+        overallRisk:
+          $ref: '#/components/schemas/RiskLevel'
+          description: Worst single change risk level — SAFE if no changes
+        safeCount:
+          type: integer
+        warningCount:
+          type: integer
+        dangerousCount:
+          type: integer
+        aiSummary:
+          type: string
+          nullable: true
+          description: Plain-English AI explanation (only on /diff/{v1}/{v2}/ai endpoint)
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SchemaChange'
+
+    SchemaChange:
+      type: object
+      description: A single detected schema difference with risk assessment and rollback SQL
+      properties:
+        changeType:
+          $ref: '#/components/schemas/ChangeType'
+        tableName:
+          type: string
+          description: Table affected by this change
+        columnName:
+          type: string
+          nullable: true
+          description: Column affected (null for table-level changes)
+        objectName:
+          type: string
+          nullable: true
+          description: Index or constraint name (null for table/column changes)
+        oldValue:
+          type: string
+          nullable: true
+          description: Value before change (old type, old default, old constraint def, etc.)
+        newValue:
+          type: string
+          nullable: true
+          description: Value after change
+        riskLevel:
+          $ref: '#/components/schemas/RiskLevel'
+        riskReason:
+          type: string
+          description: Human-readable explanation of why this risk level was assigned
+        rollbackSql:
+          type: string
+          description: |
+            SQL to reverse this change (forward-fix DDL).
+            WARNING: For destructive changes (TABLE_DROPPED, COLUMN_DROPPED) this
+            restores STRUCTURE only. Data recovery requires a database backup.
+        aiExplanation:
+          type: string
+          nullable: true
+          description: Per-change AI explanation (future feature)
+
+    MigrationEvent:
+      type: object
+      description: A DDL event captured by the Postgres DDL event trigger
+      properties:
+        id:
+          type: integer
+          format: int64
+        eventId:
+          type: string
+          description: UUID generated by gen_random_uuid() in the trigger
+          example: c3d4e5f6-a7b8-9012-cdef-123456789012
+        occurredAt:
+          type: string
+          format: date-time
+        ddlCommand:
+          type: string
+          description: The exact DDL SQL that was executed (from current_query())
+          example: "ALTER TABLE users ADD COLUMN nickname TEXT"
+        commandTag:
+          type: string
+          description: "Postgres command classification: 'ALTER TABLE', 'CREATE INDEX', etc."
+          example: "ALTER TABLE"
+        objectType:
+          type: string
+          description: "Object type: 'table', 'index', 'constraint', 'sequence'"
+          example: "table"
+        objectIdentity:
+          type: string
+          description: Fully-qualified object name
+          example: "public.users"
+        triggeredBy:
+          type: string
+          description: Postgres role that executed the DDL (from current_user in trigger)
+          example: "sdwan"
+        snapshotBefore:
+          type: string
+          nullable: true
+          description: Version UUID of the snapshot taken before this DDL (if linked)
+        snapshotAfter:
+          type: string
+          nullable: true
+          description: Version UUID of the snapshot taken after this DDL (if linked)
+        processed:
+          type: boolean
+          description: Has this event been analyzed by the risk assessment pipeline?
+
+    RiskLevel:
+      type: string
+      enum: [SAFE, WARNING, DANGEROUS]
+      description: |
+        - `SAFE`: Additive change, apply freely
+        - `WARNING`: Requires planning (table locks, validation failures possible)
+        - `DANGEROUS`: Will fail or cause irreversible data loss without mitigation
+
+    ChangeType:
+      type: string
+      enum:
+        - TABLE_ADDED
+        - TABLE_DROPPED
+        - COLUMN_ADDED_NULLABLE
+        - COLUMN_ADDED_NOT_NULL_WITH_DEFAULT
+        - COLUMN_ADDED_NOT_NULL_NO_DEFAULT
+        - COLUMN_DROPPED
+        - COLUMN_TYPE_CHANGED
+        - COLUMN_NULLABLE_CHANGED
+        - COLUMN_DEFAULT_CHANGED
+        - INDEX_ADDED
+        - INDEX_ADDED_UNIQUE
+        - INDEX_DROPPED
+        - CONSTRAINT_ADDED
+        - CONSTRAINT_DROPPED
+
+    ProblemDetail:
+      type: object
+      description: RFC 9457 error response
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: "https://schema-auditor/errors/not-found"
+            title: "Resource Not Found"
+            status: 404
+            detail: "Snapshot not found: bad-uuid"
+            timestamp: "2024-01-15T10:30:00Z"
+
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: "https://schema-auditor/errors/bad-request"
+            title: "Bad Request"
+            status: 400
+            detail: "versionBefore and versionAfter must be different snapshots"
+            timestamp: "2024-01-15T10:30:00Z"
+
+    InternalServerError:
+      description: Unexpected server error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: "https://schema-auditor/errors/internal"
+            title: "Internal Server Error"
+            status: 500
+            detail: "An unexpected error occurred. Check application logs for details."
+            timestamp: "2024-01-15T10:30:00Z"

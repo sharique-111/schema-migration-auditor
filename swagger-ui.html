@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Schema Migration Auditor — API Docs</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.2/swagger-ui.min.css" />
+  <style>
+    body { margin: 0; background: #fafafa; }
+    .topbar { background: #1a3a5c !important; }
+    .topbar-wrapper .link { display: flex; align-items: center; gap: 12px; }
+    .topbar-wrapper .link::before {
+      content: "Schema Migration Auditor";
+      color: white;
+      font-size: 18px;
+      font-weight: 600;
+      font-family: sans-serif;
+    }
+    .topbar-wrapper img { display: none; }
+    /* Hide the explore bar — we're loading a fixed spec */
+    .topbar-wrapper form { display: none; }
+    .swagger-ui .info .title { color: #1a3a5c; }
+  </style>
+</head>
+<body>
+<div id="swagger-ui"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.2/swagger-ui-bundle.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.2/swagger-ui-standalone-preset.min.js"></script>
+
+<script>
+  // Inline the OpenAPI spec so this file works offline and without a server
+  // Generated from openapi.yml
+  const spec = {
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Schema Migration Auditor API",
+    "description": "A Postgres schema introspection tool that captures schema snapshots via `pg_catalog`, diffs two snapshots using set-theory algorithms, classifies every change as **SAFE / WARNING / DANGEROUS**, generates rollback SQL, and optionally explains risk in plain English via Claude AI.\n\n## Quick Start\n1. `POST /api/schemas/snapshot` — take a snapshot (label it \"before\")\n2. Apply your DDL migrations (ALTER TABLE, CREATE INDEX, etc.)\n3. `POST /api/schemas/snapshot` — take another snapshot (label it \"after\")\n4. `GET /api/schemas/diff/{before}/{after}` — see exactly what changed and what the risk is\n\n## Risk Levels\n| Level | Meaning | Action |\n|---|---|---|\n| `SAFE` | Additive change, no data affected | Apply freely |\n| `WARNING` | Requires planning (locks, validation) | Test first |\n| `DANGEROUS` | Will fail or cause data loss | Do NOT apply without rollback plan |\n\n## DDL Event Trigger\nThe app installs a Postgres DDL event trigger that automatically captures every CREATE/ALTER/DROP from any tool into `migration_events` — even when the app is not running.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Md. Sharique Rasheed",
+      "url": "https://github.com/sharique-111",
+      "email": "mr.sharique333@gmail.com"
+    },
+    "license": { "name": "MIT" }
+  },
+  "servers": [
+    { "url": "https://schema-migration-auditor.onrender.com", "description": "Live demo (free tier — first request may take ~30s to wake)" },
+    { "url": "http://localhost:8069", "description": "Local development" }
+  ],
+  "tags": [
+    { "name": "Snapshots", "description": "Capture and retrieve schema snapshots" },
+    { "name": "Diffs", "description": "Compare two snapshots and assess migration risk" },
+    { "name": "Migration Events", "description": "DDL events captured automatically by the Postgres event trigger" }
+  ],
+  "paths": {
+    "/api/schemas/snapshot": {
+      "post": {
+        "tags": ["Snapshots"],
+        "summary": "Capture a schema snapshot",
+        "description": "Queries `pg_catalog` and `information_schema` to capture the full structure of the target Postgres schema and persists it as JSONB. Returns a `snapshotVersion` UUID — save this to use in diff requests.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "schema": { "type": "string", "default": "public", "example": "public" },
+                  "label": { "type": "string", "example": "before-release-v2.3" }
+                }
+              },
+              "examples": {
+                "minimal": { "summary": "Minimal (uses defaults)", "value": {} },
+                "labeled": { "summary": "With label", "value": { "schema": "public", "label": "before-release-v2.3" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Snapshot captured",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SchemaSnapshot" },
+                "example": {
+                  "id": 1,
+                  "snapshotVersion": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                  "capturedAt": "2024-01-15T10:30:00Z",
+                  "label": "before-release-v2.3",
+                  "targetSchema": "public",
+                  "tableCount": 12,
+                  "columnCount": 87,
+                  "indexCount": 24
+                }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/schemas/snapshots": {
+      "get": {
+        "tags": ["Snapshots"],
+        "summary": "List recent snapshots",
+        "parameters": [
+          { "name": "schema", "in": "query", "schema": { "type": "string", "default": "public" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 10, "minimum": 1, "maximum": 100 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of snapshots (newest first)",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/SchemaSnapshot" } } } }
+          }
+        }
+      }
+    },
+    "/api/schemas/snapshots/{version}": {
+      "get": {
+        "tags": ["Snapshots"],
+        "summary": "Get snapshot by version UUID",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "a1b2c3d4-e5f6-7890-abcd-ef1234567890" }
+        ],
+        "responses": {
+          "200": { "description": "Snapshot found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchemaSnapshot" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/schemas/diff/{versionBefore}/{versionAfter}": {
+      "get": {
+        "tags": ["Diffs"],
+        "summary": "Diff two snapshots — risk assessment + rollback SQL",
+        "description": "Compares two snapshots using set-theory algorithms. Every change is classified SAFE/WARNING/DANGEROUS with rollback SQL. Both snapshots are already stored as JSONB — diff is pure in-memory set operations, typically < 200ms.",
+        "parameters": [
+          { "name": "versionBefore", "in": "path", "required": true, "schema": { "type": "string" }, "example": "a1b2c3d4-e5f6-7890-abcd-ef1234567890" },
+          { "name": "versionAfter", "in": "path", "required": true, "schema": { "type": "string" }, "example": "b2c3d4e5-f6a7-8901-bcde-f12345678901" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diff result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DiffResult" },
+                "examples": {
+                  "dangerous": {
+                    "summary": "Dangerous migration",
+                    "value": {
+                      "versionBefore": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                      "versionAfter": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+                      "computedAt": "2024-01-15T11:05:00Z",
+                      "overallRisk": "DANGEROUS",
+                      "safeCount": 1, "warningCount": 1, "dangerousCount": 1,
+                      "aiSummary": null,
+                      "changes": [
+                        { "changeType": "COLUMN_ADDED_NULLABLE", "tableName": "schema_snapshots", "columnName": "notes", "riskLevel": "SAFE", "riskReason": "Nullable column added. Existing rows receive NULL.", "rollbackSql": "ALTER TABLE schema_snapshots DROP COLUMN IF EXISTS notes;" },
+                        { "changeType": "INDEX_ADDED", "tableName": "schema_snapshots", "objectName": "idx_snapshots_label", "riskLevel": "WARNING", "riskReason": "Index created without CONCURRENTLY — acquires SHARE lock.", "rollbackSql": "DROP INDEX CONCURRENTLY IF EXISTS idx_snapshots_label;" },
+                        { "changeType": "COLUMN_TYPE_CHANGED", "tableName": "migration_events", "columnName": "triggered_by", "riskLevel": "DANGEROUS", "riskReason": "Column type changed. Postgres will attempt a CAST — may fail on existing data.", "rollbackSql": "ALTER TABLE migration_events ALTER COLUMN triggered_by TYPE character varying USING triggered_by::character varying;" }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/schemas/diff/{versionBefore}/{versionAfter}/ai": {
+      "get": {
+        "tags": ["Diffs"],
+        "summary": "Diff with AI explanation (calls Claude API)",
+        "description": "Same as the diff endpoint but includes an `aiSummary` field with plain-English explanation of migration risks from Claude claude-sonnet-4-6. Requires `CLAUDE_API_KEY` environment variable. If not set, returns null aiSummary (graceful degradation). Additional latency: 1–3 seconds.",
+        "parameters": [
+          { "name": "versionBefore", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "versionAfter", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diff with AI summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DiffResult" },
+                "example": {
+                  "overallRisk": "DANGEROUS",
+                  "aiSummary": "The most critical risk is the NOT NULL column added without a default value — this DDL will fail on any non-empty table. Use the three-step safe migration pattern: add nullable, backfill, then add NOT NULL constraint. The index addition should use CREATE INDEX CONCURRENTLY to avoid locking the table during build.",
+                  "changes": []
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/migrations/events": {
+      "get": {
+        "tags": ["Migration Events"],
+        "summary": "List all captured DDL events",
+        "description": "Returns DDL events captured by the Postgres DDL event trigger, newest first. Fires for DDL from ANY tool — DBeaver, psql, pgAdmin, Flyway in another service. Not just this app.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200 } }
+        ],
+        "responses": {
+          "200": { "description": "List of DDL events", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationEvent" } } } } }
+        }
+      }
+    },
+    "/api/migrations/events/unprocessed": {
+      "get": {
+        "tags": ["Migration Events"],
+        "summary": "List unprocessed DDL events",
+        "description": "Uses partial index `WHERE NOT processed` — stays fast even with millions of historical events.",
+        "responses": {
+          "200": { "description": "Unprocessed events, oldest first", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationEvent" } } } } }
+        }
+      }
+    },
+    "/api/migrations/events/{eventId}": {
+      "get": {
+        "tags": ["Migration Events"],
+        "summary": "Get a single DDL event by UUID",
+        "parameters": [{ "name": "eventId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Event found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MigrationEvent" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/migrations/events/{eventId}/process": {
+      "post": {
+        "tags": ["Migration Events"],
+        "summary": "Mark event as processed (idempotent)",
+        "parameters": [{ "name": "eventId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Marked as processed", "content": { "application/json": { "example": { "eventId": "uuid", "processed": true, "message": "Event marked as processed" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/migrations/events/table/{tableName}": {
+      "get": {
+        "tags": ["Migration Events"],
+        "summary": "DDL events for a specific table",
+        "parameters": [
+          { "name": "tableName", "in": "path", "required": true, "schema": { "type": "string" }, "example": "users" },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "Events for this table", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationEvent" } } } } }
+        }
+      }
+    },
+    "/api/migrations/stats": {
+      "get": {
+        "tags": ["Migration Events"],
+        "summary": "Migration event statistics",
+        "responses": {
+          "200": { "description": "Stats", "content": { "application/json": { "example": { "totalEvents": 47, "unprocessedEvents": 3, "processedEvents": 44 } } } }
+        }
+      }
+    },
+    "/actuator/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Health check — app + database status",
+        "responses": {
+          "200": { "description": "Health status", "content": { "application/json": { "example": { "status": "UP", "components": { "db": { "status": "UP" } } } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "SchemaSnapshot": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "snapshotVersion": { "type": "string", "description": "UUID — use this in diff requests", "example": "a1b2c3d4-e5f6-7890-abcd-ef1234567890" },
+          "capturedAt": { "type": "string", "format": "date-time" },
+          "label": { "type": "string", "nullable": true, "example": "before-release-v2.3" },
+          "targetSchema": { "type": "string", "example": "public" },
+          "tableCount": { "type": "integer" },
+          "columnCount": { "type": "integer" },
+          "indexCount": { "type": "integer" },
+          "snapshotData": { "type": "object", "description": "Full schema tree as JSONB" }
+        }
+      },
+      "DiffResult": {
+        "type": "object",
+        "properties": {
+          "versionBefore": { "type": "string" },
+          "versionAfter": { "type": "string" },
+          "computedAt": { "type": "string", "format": "date-time" },
+          "overallRisk": { "$ref": "#/components/schemas/RiskLevel" },
+          "safeCount": { "type": "integer" },
+          "warningCount": { "type": "integer" },
+          "dangerousCount": { "type": "integer" },
+          "aiSummary": { "type": "string", "nullable": true },
+          "changes": { "type": "array", "items": { "$ref": "#/components/schemas/SchemaChange" } }
+        }
+      },
+      "SchemaChange": {
+        "type": "object",
+        "properties": {
+          "changeType": { "$ref": "#/components/schemas/ChangeType" },
+          "tableName": { "type": "string" },
+          "columnName": { "type": "string", "nullable": true },
+          "objectName": { "type": "string", "nullable": true },
+          "oldValue": { "type": "string", "nullable": true },
+          "newValue": { "type": "string", "nullable": true },
+          "riskLevel": { "$ref": "#/components/schemas/RiskLevel" },
+          "riskReason": { "type": "string" },
+          "rollbackSql": { "type": "string" },
+          "aiExplanation": { "type": "string", "nullable": true }
+        }
+      },
+      "MigrationEvent": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "eventId": { "type": "string" },
+          "occurredAt": { "type": "string", "format": "date-time" },
+          "ddlCommand": { "type": "string", "example": "ALTER TABLE users ADD COLUMN nickname TEXT" },
+          "commandTag": { "type": "string", "example": "ALTER TABLE" },
+          "objectType": { "type": "string", "example": "table" },
+          "objectIdentity": { "type": "string", "example": "public.users" },
+          "triggeredBy": { "type": "string", "example": "auditor_user" },
+          "snapshotBefore": { "type": "string", "nullable": true },
+          "snapshotAfter": { "type": "string", "nullable": true },
+          "processed": { "type": "boolean" }
+        }
+      },
+      "RiskLevel": { "type": "string", "enum": ["SAFE", "WARNING", "DANGEROUS"] },
+      "ChangeType": {
+        "type": "string",
+        "enum": [
+          "TABLE_ADDED", "TABLE_DROPPED",
+          "COLUMN_ADDED_NULLABLE", "COLUMN_ADDED_NOT_NULL_WITH_DEFAULT", "COLUMN_ADDED_NOT_NULL_NO_DEFAULT",
+          "COLUMN_DROPPED", "COLUMN_TYPE_CHANGED", "COLUMN_NULLABLE_CHANGED", "COLUMN_DEFAULT_CHANGED",
+          "INDEX_ADDED", "INDEX_ADDED_UNIQUE", "INDEX_DROPPED",
+          "CONSTRAINT_ADDED", "CONSTRAINT_DROPPED"
+        ]
+      },
+      "ProblemDetail": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "responses": {
+      "NotFound": {
+        "description": "Resource not found",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetail" }, "example": { "type": "https://schema-auditor/errors/not-found", "title": "Resource Not Found", "status": 404, "detail": "Snapshot not found: bad-uuid" } } }
+      },
+      "BadRequest": {
+        "description": "Invalid request",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetail" }, "example": { "status": 400, "title": "Bad Request", "detail": "versionBefore and versionAfter must be different snapshots" } } }
+      },
+      "InternalServerError": {
+        "description": "Server error",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetail" } } }
+      }
+    }
+  }
+};
+
+  SwaggerUIBundle({
+    spec: spec,
+    dom_id: '#swagger-ui',
+    deepLinking: true,
+    presets: [
+      SwaggerUIBundle.presets.apis,
+      SwaggerUIStandalonePreset
+    ],
+    layout: "StandaloneLayout",
+    defaultModelsExpandDepth: 1,
+    defaultModelExpandDepth: 2,
+    docExpansion: "list",
+    filter: true,
+    tryItOutEnabled: true
+  });
+</script>
+</body>
+</html>

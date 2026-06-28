@@ -1,0 +1,104 @@
+# =============================================================================
+# .gitignore — Schema Migration Auditor
+# Spring Boot + Gradle + Java 17 + IntelliJ IDEA
+# =============================================================================
+
+# ── Gradle build output ───────────────────────────────────────────────────────
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+# ── Compiled class files ──────────────────────────────────────────────────────
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+
+# ── IntelliJ IDEA ─────────────────────────────────────────────────────────────
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+
+# ── VS Code ───────────────────────────────────────────────────────────────────
+.vscode/
+*.code-workspace
+
+# ── Eclipse ───────────────────────────────────────────────────────────────────
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings/
+.springBeans
+.sts4-cache
+
+# ── macOS ─────────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+
+# ── Windows ───────────────────────────────────────────────────────────────────
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ── Linux ─────────────────────────────────────────────────────────────────────
+*~
+
+# ── Environment / secrets — NEVER commit these ───────────────────────────────
+.env
+.env.local
+.env.*.local
+*.env
+application-local.yml
+application-secret.yml
+
+# Specifically block any file that might accidentally contain API keys
+*api-key*
+*apikey*
+*secret*
+*credentials*
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+logs/
+spring.log
+
+# ── Spring Boot devtools ──────────────────────────────────────────────────────
+.reloadtrigger
+
+# ── Test output (HTML report is generated, not committed) ─────────────────────
+# Keep: src/test/** (source files)
+# Ignore: build/reports/tests/** (generated HTML)
+# (already covered by build/ above)
+
+# ── Testcontainers local cache ────────────────────────────────────────────────
+.testcontainers.properties
+
+# ── Package manager (if ever added) ──────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ── Docker override files with local credentials ──────────────────────────────
+docker-compose.override.yml
+docker-compose.local.yml
+
+# ── Coverage reports (generated, not committed) ──────────────────────────────
+.jacoco/
+jacoco.exec
+
+# ── SonarQube ─────────────────────────────────────────────────────────────────
+.sonar/
+.scannerwork/

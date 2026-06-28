@@ -1,0 +1,84 @@
+# =============================================================================
+# application.yml — ALWAYS LOADED by Spring Boot regardless of active profile.
+#
+# HOW SPRING BOOT LOADS CONFIG (important for interviews):
+# 1. application.yml          → always loaded, base config
+# 2. application-{profile}.yml → loaded ON TOP if that profile is active
+#    (e.g., application-dev.yml overrides when spring.profiles.active=dev)
+#
+# WHY WE PUT EVERYTHING IN application.yml AND NOT application-dev.yml:
+# application-dev.yml requires you to set -Dspring.profiles.active=dev everywhere
+# (IntelliJ run config, Gradle task, CI/CD pipeline, Docker).
+# For a portfolio project with one environment, that overhead buys nothing.
+# Keep it simple: one file, always loaded, no profile gymnastics.
+# In a real team project you'd have dev/staging/prod profiles — document that.
+# =============================================================================
+
+server:
+  port: 8069  # Changed from default 8080 to avoid conflicts with your company services
+
+spring:
+  application:
+    name: schema-migration-auditor
+
+  datasource:
+    # Connects to your existing sdw-postgres-dev Docker container.
+    # PREREQUISITE: CREATE DATABASE schema_auditor OWNER sdwan; (one-time, in DBeaver)
+    url: jdbc:postgresql://localhost:5432/schema_auditor
+    username: sdwan
+    password: sdwan
+    driver-class-name: org.postgresql.Driver
+
+    hikari:
+      pool-name: SchemaAuditorPool
+      # 10 connections is plenty — pg_catalog queries are sub-millisecond.
+      # Your Postgres allows max_connections=250, so 10 is safe.
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000   # 30s: wait before "pool exhausted" exception
+      idle-timeout: 600000        # 10min: close idle connections before Postgres does
+
+  jpa:
+    hibernate:
+      # 'validate' = Hibernate checks entities match DB at startup, refuses to modify schema.
+      # Flyway owns the schema. Hibernate just validates against it.
+      # If they diverge → app fails fast at startup (better than silent misbehavior).
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+        jdbc:
+          batch_size: 25
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+# Claude API — key injected from env var, defaults to "disabled" if not set.
+# Set in IntelliJ: Run → Edit Configurations → Environment Variables → CLAUDE_API_KEY=sk-ant-...
+# When "disabled": AiExplanationService returns a graceful message, never throws 500.
+claude:
+  api:
+    key: ${CLAUDE_API_KEY:disabled}
+    base-url: https://api.anthropic.com/v1
+    model: claude-sonnet-4-6
+    max-tokens: 1500
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.auditor: DEBUG
+    org.springframework.jdbc: DEBUG
+    org.flywaydb: INFO
+    org.hibernate.SQL: WARN

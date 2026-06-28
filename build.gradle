@@ -1,0 +1,114 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.2.5'
+    id 'io.spring.dependency-management' version '1.1.4'
+}
+
+group = 'com.auditor'
+version = '0.0.1-SNAPSHOT'
+
+// WHY JAVA 17:
+// Spring Boot 3.x requires Java 17 minimum.
+// Java 17 gives us text blocks (""" ... """) for multi-line SQL — critical for readable queries.
+// Java 17 is the current LTS release — what hiring managers expect on a 2024 portfolio project.
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+configurations {
+    compileOnly {
+        extendsFrom annotationProcessor
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // --- CORE SPRING BOOT ---
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+
+    // WHY SPRING DATA JPA:
+    // We use JPA for OUR OWN tables (schema_snapshots, migration_events).
+    // We do NOT use JPA for querying pg_catalog — that requires raw SQL via JdbcTemplate.
+    // Having both JPA and JdbcTemplate in the same project is intentional and common.
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+
+    // JdbcTemplate is included in spring-jdbc, which spring-data-jpa pulls in.
+    // But declaring it explicitly documents our intent to use raw JDBC.
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+
+    // --- DATABASE ---
+    // WHY POSTGRESQL DRIVER AND NOT H2:
+    // We need pg_catalog, JSONB, DDL event triggers — none of which H2 supports.
+    // The PostgreSQL JDBC driver is the only driver that speaks the Postgres wire protocol.
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // WHY FLYWAY:
+    // We use Flyway to manage our OWN application schema (schema_snapshots, migration_events tables).
+    // This is intentionally ironic: we are building a migration auditor, and we use a migration
+    // tool to manage our own schema. "Eating our own dog food."
+    // Flyway runs automatically on startup — V1, V2, V3 SQL files apply in order.
+    implementation 'org.flywaydb:flyway-core'
+
+    // --- JACKSON / JSON ---
+    // WHY EXPLICITLY DECLARE JACKSON:
+    // spring-boot-starter-web includes Jackson, but we need the Hibernate types library
+    // to map JSONB columns to Java objects via JPA. We declare Jackson explicitly
+    // so the version is pinned by Spring Boot's BOM (no version conflicts).
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310' // Java 8 time types
+
+    // WHY HYPERSISTENCE UTILS:
+    // Postgres JSONB columns cannot be mapped by standard JPA @Column alone.
+    // Hibernate needs to know "treat this column as JSONB, serialize/deserialize via Jackson".
+    // Hypersistence Utils provides the @Type(JsonType.class) annotation that does exactly this.
+    // Without it, we'd have to store JSONB as TEXT and lose Postgres JSONB operators.
+    implementation 'io.hypersistence:hypersistence-utils-hibernate-63:3.7.3'
+
+    // --- UTILITIES ---
+    // Lombok: eliminates boilerplate getters/setters/constructors.
+    // Every model class uses @Data, @Builder, @NoArgsConstructor.
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    // Apache Commons Lang: StringUtils, useful in diff/risk logic
+    implementation 'org.apache.commons:commons-lang3:3.14.0'
+
+    // Guava: Sets.difference(), Sets.intersection() — used in SchemaDiffService
+    // WHY GUAVA AND NOT STREAM OPERATIONS:
+    // Sets.difference(a, b) and Sets.intersection(a, b) are clearer in intent
+    // than streaming and filtering. The diff algorithm reads like set math.
+    implementation 'com.google.guava:guava:33.1.0-jre'
+
+    // --- TESTING ---
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+
+    // WHY TESTCONTAINERS:
+    // Our SchemaSnapshotService queries pg_catalog — a real Postgres feature.
+    // We CANNOT mock pg_catalog. H2 doesn't have it. We need a real Postgres instance.
+    // Testcontainers spins up a real Postgres Docker container, runs our test, tears it down.
+    // Yes, it's slower (10-30s) but it tests what we actually deploy. Worth it.
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql'
+
+    // Lombok in tests too (for test data builders)
+    testCompileOnly 'org.projectlombok:lombok'
+    testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+dependencyManagement {
+    imports {
+        // WHY BOM IMPORT:
+        // Testcontainers has many sub-modules (junit-jupiter, postgresql, etc.)
+        // The BOM ensures all Testcontainers modules use the exact same version.
+        // Without the BOM you'd have to specify the version on each dependency.
+        mavenBom "org.testcontainers:testcontainers-bom:1.19.8"
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
